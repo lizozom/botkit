@@ -110,6 +110,16 @@ b.OnPairingLost(func(reason string) {
 })
 ```
 
+`OnJoinedGroup` fires when the number joins or is added to a group — any group,
+since a new one can't be on the whitelist yet — with the JID you'd add to
+`ManagedGroups`:
+
+```go
+b.OnJoinedGroup(func(ctx context.Context, g transport.JoinedGroup) {
+	notifyAdmin("bot was added to %q (%s)", g.Name, g.JID)
+})
+```
+
 The membership-gated dashboard login (`webauth`) is done: a member types
 `dashboard` in the group, the bot replies with a single-use magic link, and the
 dashboard is gated on live group membership — no signup, no passwords, no DM.

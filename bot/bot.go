@@ -50,6 +50,7 @@ type Bot struct {
 	dmPolicy      DMPolicy
 	jobs          []scheduledJob
 	onPairingLost func(reason string)
+	onJoinedGroup func(ctx context.Context, g transport.JoinedGroup)
 
 	wa *webauth.Auth // nil unless Config.WebAuth is set; built in Run
 }
@@ -96,6 +97,14 @@ func (b *Bot) OnDirectMessage(policy DMPolicy, fn Handler) {
 // in logs.
 func (b *Bot) OnPairingLost(fn func(reason string)) { b.onPairingLost = fn }
 
+// OnJoinedGroup registers a callback fired when the bot's number joins or is
+// added to a group. Unlike message handlers it is NOT gated by ManagedGroups —
+// a group the bot was just added to is by definition not on the whitelist yet,
+// and telling a human about it is the point. Register before Run.
+func (b *Bot) OnJoinedGroup(fn func(ctx context.Context, g transport.JoinedGroup)) {
+	b.onJoinedGroup = fn
+}
+
 // Run opens the session, wires the ops API, connects (or idles if unpaired),
 // dispatches messages, and blocks until ctx is cancelled.
 func (b *Bot) Run(ctx context.Context) error {
@@ -107,6 +116,9 @@ func (b *Bot) Run(ctx context.Context) error {
 	}
 	b.tp = tp
 	tp.SetOnMessage(b.dispatch)
+	if b.onJoinedGroup != nil {
+		tp.SetOnJoinedGroup(func(g transport.JoinedGroup) { b.onJoinedGroup(ctx, g) })
+	}
 
 	// Open the KV (scheduler idempotency, webauth nonces) only if needed.
 	if len(b.jobs) > 0 || b.cfg.WebAuth != nil {

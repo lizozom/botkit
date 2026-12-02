@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"go.mau.fi/whatsmeow/types"
+	"go.mau.fi/whatsmeow/types/events"
 )
 
 func phone(u string) types.JID { return types.JID{User: u, Server: types.DefaultUserServer} }
@@ -110,5 +111,44 @@ func TestParticipantErrors_PartialRefusalNamesOnlyTheRefused(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "972555555555") {
 		t.Errorf("must name the refused participant, got: %v", err)
+	}
+}
+
+func TestJoinedFrom_MapsGroupAndAdder(t *testing.T) {
+	self := phone("972000000000")
+	adderLID, adderPN := lid("555"), phone("972333333333")
+	evt := &events.JoinedGroup{
+		Reason:   "invite",
+		Sender:   &adderLID,
+		SenderPN: &adderPN,
+		GroupInfo: types.GroupInfo{
+			JID:       types.JID{User: "1203630000", Server: types.GroupServer},
+			GroupName: types.GroupName{Name: "Class of 81"},
+			Participants: []types.GroupParticipant{
+				{JID: self, IsAdmin: true},
+				{JID: adderPN},
+			},
+		},
+	}
+	got := joinedFrom(evt, self, types.JID{})
+	if got.Name != "Class of 81" || got.JID != evt.JID || got.Members != 2 {
+		t.Errorf("group fields not mapped: %+v", got)
+	}
+	if !got.IsAdmin || !got.ViaInvite {
+		t.Errorf("want IsAdmin and ViaInvite true: %+v", got)
+	}
+	if got.AddedBy != "972333333333" {
+		t.Errorf("AddedBy = %q, want the adder's phone", got.AddedBy)
+	}
+}
+
+func TestJoinedFrom_UnresolvedAdderStaysEmpty(t *testing.T) {
+	adderLID := lid("555")
+	got := joinedFrom(&events.JoinedGroup{Sender: &adderLID}, phone("972000000000"), types.JID{})
+	if got.AddedBy != "" {
+		t.Errorf("AddedBy = %q, want empty for a bare LID", got.AddedBy)
+	}
+	if got.IsAdmin || got.ViaInvite {
+		t.Errorf("want IsAdmin and ViaInvite false: %+v", got)
 	}
 }

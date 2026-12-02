@@ -187,6 +187,11 @@ Handlers call these; each WhatsApp write carries its hygiene inside:
 session has no usable pairing — never paired at boot, or logged out later — so an app can
 alert a human instead of hand-polling the ops API's `/status`.
 
+`OnJoinedGroup(fn func(ctx, transport.JoinedGroup))`, registered before `Run`, fires when the
+bot's number joins or is added to a group. It is deliberately **not** gated by
+`ManagedGroups` — the new group can't be on the whitelist yet — and carries the JID, name,
+community linkage, admin status, member count, and (when WhatsApp reports it) who added the bot.
+
 ## 7. The send surface (the ban guardrail)
 
 Nagger died from proactive send **volume**. `botkit` makes that class of mistake structurally

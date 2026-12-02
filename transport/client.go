@@ -38,6 +38,21 @@ type Client struct {
 	onConnected func()
 	onLoggedOut func(reason string)
 	onMessage   func(*events.Message)
+	onJoined    func(JoinedGroup)
+}
+
+// JoinedGroup describes a group the bot's number has just joined or been added
+// to. AddedBy is the phone (E.164, no '+') of whoever added the bot, or "" when
+// WhatsApp doesn't say (it only reports it for some joins).
+type JoinedGroup struct {
+	JID         types.JID
+	Name        string
+	ParentJID   types.JID // the community this group belongs to (empty if standalone)
+	IsCommunity bool      // true if this group IS a community parent
+	IsAdmin     bool      // whether the bot is already an admin here
+	Members     int       // participant count at the moment of joining
+	AddedBy     string
+	ViaInvite   bool // true if the bot's number joined through an invite link
 }
 
 // PendingRequest is a person asking to join a group. Phone is "" when the
@@ -108,6 +123,10 @@ func (c *Client) SetOnConnected(fn func()) { c.onConnected = fn }
 // revoked / logged out). This is where an app alerts an operator. The bot must
 // NOT re-pair automatically — that is a suspected Meta abuse-detection trigger.
 func (c *Client) SetOnLoggedOut(fn func(reason string)) { c.onLoggedOut = fn }
+
+// SetOnJoinedGroup registers a hook invoked when the bot's number joins or is
+// added to a group — any group, managed or not. Runs on its own goroutine.
+func (c *Client) SetOnJoinedGroup(fn func(JoinedGroup)) { c.onJoined = fn }
 
 // Connect goes online using the saved session. It never pairs: an unpaired
 // client gets ErrNotPaired and the caller decides what a human should do.
@@ -425,5 +444,32 @@ func (c *Client) handleEvent(evt any) {
 		if c.onMessage != nil {
 			c.onMessage(v)
 		}
+	case *events.JoinedGroup:
+		slog.Info("whatsapp: joined a group", slog.String("group", v.JID.String()))
+		if c.onJoined != nil {
+			go c.onJoined(joinedFrom(v, c.SelfJID(), c.SelfLID()))
+		}
 	}
+}
+
+// joinedFrom maps whatsmeow's event onto botkit's envelope. The adder's phone
+// comes from SenderPN, or from Sender when that is already a phone-form JID; a
+// bare LID is left unresolved ("") rather than guessed.
+func joinedFrom(v *events.JoinedGroup, self, selfLID types.JID) JoinedGroup {
+	j := JoinedGroup{
+		JID:         v.JID,
+		Name:        v.Name,
+		ParentJID:   v.LinkedParentJID,
+		IsCommunity: v.IsParent,
+		IsAdmin:     selfIsAdmin(&v.GroupInfo, self, selfLID),
+		Members:     len(v.Participants),
+		ViaInvite:   v.Reason == "invite",
+	}
+	switch {
+	case v.SenderPN != nil && v.SenderPN.Server == types.DefaultUserServer:
+		j.AddedBy = v.SenderPN.User
+	case v.Sender != nil && v.Sender.Server == types.DefaultUserServer:
+		j.AddedBy = v.Sender.User
+	}
+	return j
 }

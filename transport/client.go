@@ -15,12 +15,14 @@ import (
 	"database/sql"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/lizozom/botkit/identity"
 	"github.com/lizozom/botkit/store"
 	"go.mau.fi/whatsmeow"
+	waBinary "go.mau.fi/whatsmeow/binary"
 	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
@@ -282,25 +284,109 @@ func (c *Client) Members(ctx context.Context, group types.JID) ([]Member, error)
 
 // PendingRequests lists people awaiting approval for a group, resolving phones.
 // Join requests have no batch API, so this is per-group — guarded by 429 backoff.
+//
+// It sends the query itself instead of calling whatsmeow's
+// GetGroupRequestParticipants, because that helper keeps only the "jid" of each
+// request. For a requester the bot has never met, "jid" is a hidden LID and the
+// local LID→phone store has nothing for it — yet WhatsApp may send the phone
+// in the same reply, as "phone_number" (that is what a human admin sees in the
+// app). Reading it here is what lets a stranger be matched against a roster.
 func (c *Client) PendingRequests(ctx context.Context, group types.JID) ([]PendingRequest, error) {
-	var reqs []types.GroupParticipantRequest
+	var resp *waBinary.Node
 	err := c.withRateRetry(ctx, func() error {
 		var e error
-		reqs, e = c.wm.GetGroupRequestParticipants(ctx, group)
+		resp, e = c.wm.DangerousInternals().SendGroupIQ(ctx, "get", group, waBinary.Node{
+			Tag: "membership_approval_requests",
+		})
 		return e
 	})
 	if err != nil {
 		return nil, fmt.Errorf("get group requests: %w", err)
 	}
-	out := make([]PendingRequest, 0, len(reqs))
-	for _, r := range reqs {
-		pr := PendingRequest{JID: r.JID, Phone: c.ResolvePhone(ctx, r.JID)}
+	raws, attrs, err := parsePendingRequests(resp)
+	if err != nil {
+		return nil, fmt.Errorf("get group requests: %w", err)
+	}
+
+	out := make([]PendingRequest, 0, len(raws))
+	fromReply := 0
+	for _, r := range raws {
+		pr := PendingRequest{JID: r.JID}
 		if r.JID.Server == types.HiddenUserServer {
 			pr.LID = r.JID.String()
 		}
+		if r.Phone.Server == types.DefaultUserServer && r.Phone.User != "" {
+			pr.Phone = r.Phone.User
+			fromReply++
+			c.rememberLID(ctx, r.JID, r.Phone)
+		} else {
+			pr.Phone = c.ResolvePhone(ctx, r.JID)
+		}
 		out = append(out, pr)
 	}
+	if len(raws) > 0 {
+		// Field names only, never values: this line shows whether WhatsApp
+		// sends phones for join requests without logging anyone's number.
+		slog.Info("pending requests: what WhatsApp sent",
+			slog.String("group", group.String()),
+			slog.Int("count", len(raws)),
+			slog.Int("phone_in_reply", fromReply),
+			slog.Any("attrs", attrs))
+	}
 	return out, nil
+}
+
+// pendingRaw is one join request as WhatsApp sent it. Phone is the zero JID
+// when the reply carried no phone number for that requester.
+type pendingRaw struct {
+	JID   types.JID
+	Phone types.JID
+}
+
+// parsePendingRequests reads the reply to a membership_approval_requests
+// query. It returns the requests and the sorted set of attribute names seen on
+// them (for diagnostics). A request with no usable "jid" is skipped: it cannot
+// be approved or matched, so it must not reach a caller as a person.
+func parsePendingRequests(resp *waBinary.Node) ([]pendingRaw, []string, error) {
+	if resp == nil {
+		return nil, nil, fmt.Errorf("empty reply to group request participants query")
+	}
+	list, ok := resp.GetOptionalChildByTag("membership_approval_requests")
+	if !ok {
+		return nil, nil, fmt.Errorf("reply to group request participants query has no membership_approval_requests element")
+	}
+	children := list.GetChildrenByTag("membership_approval_request")
+	out := make([]pendingRaw, 0, len(children))
+	seen := map[string]struct{}{}
+	for _, child := range children {
+		for name := range child.Attrs {
+			seen[name] = struct{}{}
+		}
+		jid, _ := child.Attrs["jid"].(types.JID)
+		if jid.User == "" {
+			continue
+		}
+		pn, _ := child.Attrs["phone_number"].(types.JID)
+		out = append(out, pendingRaw{JID: jid, Phone: pn})
+	}
+	names := make([]string, 0, len(seen))
+	for name := range seen {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return out, names, nil
+}
+
+// rememberLID saves a LID→phone pair WhatsApp just told us, so later lookups
+// (members, audits) resolve the same person. Best effort: a failure only means
+// the next reply has to carry the phone again.
+func (c *Client) rememberLID(ctx context.Context, lid, pn types.JID) {
+	if lid.Server != types.HiddenUserServer || c.wm.Store == nil || c.wm.Store.LIDs == nil {
+		return
+	}
+	if err := c.wm.Store.LIDs.PutLIDMapping(ctx, lid, pn); err != nil {
+		slog.Debug("LID→PN store failed", slog.String("error", err.Error()))
+	}
 }
 
 // Approve admits the given requesters to a group. It pauses briefly first

@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	waBinary "go.mau.fi/whatsmeow/binary"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 )
@@ -150,5 +151,81 @@ func TestJoinedFrom_UnresolvedAdderStaysEmpty(t *testing.T) {
 	}
 	if got.IsAdmin || got.ViaInvite {
 		t.Errorf("want IsAdmin and ViaInvite false: %+v", got)
+	}
+}
+
+func approvalReply(reqs ...waBinary.Node) *waBinary.Node {
+	return &waBinary.Node{Tag: "iq", Content: []waBinary.Node{{
+		Tag:     "membership_approval_requests",
+		Content: reqs,
+	}}}
+}
+
+func approvalReq(attrs waBinary.Attrs) waBinary.Node {
+	return waBinary.Node{Tag: "membership_approval_request", Attrs: attrs}
+}
+
+// TestParsePendingRequests_ReadsPhoneNextToLID is the amit/whatsapp-mgr
+// incident of 2026-12-03: ten strangers asked to join a 704-member group, each
+// arrived as a hidden LID, and the bot could match none of them to the roster
+// although a human admin saw their numbers in the app. The phone comes in the
+// same reply, next to the LID.
+func TestParsePendingRequests_ReadsPhoneNextToLID(t *testing.T) {
+	resp := approvalReply(
+		approvalReq(waBinary.Attrs{"jid": lid("111"), "phone_number": phone("972500000001"), "request_time": "1"}),
+		approvalReq(waBinary.Attrs{"jid": lid("222"), "request_time": "2"}),
+		approvalReq(waBinary.Attrs{"jid": phone("972500000003")}),
+	)
+	got, attrs, err := parsePendingRequests(resp)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(got) != 3 {
+		t.Fatalf("want 3 requests, got %d", len(got))
+	}
+	if got[0].JID != lid("111") || got[0].Phone != phone("972500000001") {
+		t.Errorf("first request: want LID 111 with its phone, got %+v", got[0])
+	}
+	if !got[1].Phone.IsEmpty() {
+		t.Errorf("a request with no phone_number must carry no phone, got %v", got[1].Phone)
+	}
+	if got[2].JID != phone("972500000003") {
+		t.Errorf("third request: want the phone-form jid, got %v", got[2].JID)
+	}
+	if want := "jid,phone_number,request_time"; strings.Join(attrs, ",") != want {
+		t.Errorf("attr names: want %s, got %s", want, strings.Join(attrs, ","))
+	}
+}
+
+func TestParsePendingRequests_SkipsRequestWithoutJID(t *testing.T) {
+	resp := approvalReply(
+		approvalReq(waBinary.Attrs{"phone_number": phone("972500000001")}),
+		approvalReq(waBinary.Attrs{"jid": lid("222")}),
+	)
+	got, _, err := parsePendingRequests(resp)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(got) != 1 || got[0].JID != lid("222") {
+		t.Fatalf("want only the request that has a jid, got %+v", got)
+	}
+}
+
+func TestParsePendingRequests_MissingListIsAnError(t *testing.T) {
+	if _, _, err := parsePendingRequests(&waBinary.Node{Tag: "iq"}); err == nil {
+		t.Fatal("a reply without the list element must be an error, not an empty list")
+	}
+	if _, _, err := parsePendingRequests(nil); err == nil {
+		t.Fatal("a nil reply must be an error")
+	}
+}
+
+func TestParsePendingRequests_EmptyListIsNoRequests(t *testing.T) {
+	got, attrs, err := parsePendingRequests(approvalReply())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(got) != 0 || len(attrs) != 0 {
+		t.Fatalf("want nothing, got %+v %v", got, attrs)
 	}
 }

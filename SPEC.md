@@ -159,15 +159,25 @@ b.OnSchedule("audit",   schedule.DailyAt(9, "Asia/Jerusalem"), auditFn)
 The `name` keys four guarantees the library provides so apps don't hand-roll them:
 
 - **Overlap guard** — a job never starts a new run while its previous run is still going.
-- **Daily idempotency across restarts** — `DailyAt` fires once per calendar day even if the
-  process restarts at 09:05, recording the last-fired date in the metadata KV (generalizes
-  nagger's `last_digest_date` / `ShouldFireDigest`).
+- **Once-per-period idempotency across restarts** — the wall-clock kinds (`HourlyAt`,
+  `DailyAt`, `WeeklyAt`) fire once per period even if the process restarts at 09:05,
+  recording the fired period in the metadata KV (generalizes nagger's `last_digest_date` /
+  `ShouldFireDigest`).
 - **Connected-gating** — jobs don't tick until the WhatsApp session is actually online
   (AMIT's `sync.Once` on `Connected`); no firing into a dead socket.
 - **Staggered starts + jitter** — start times are offset and each interval jittered, so N
   jobs never fire in one burst at boot. Burst-avoidance is anti-ban hygiene.
 
-Schedule kinds: `Every(d)`, `EveryJittered(d, jitter)`, `DailyAt(hour, tz)`.
+Schedule kinds: `Every(d)`, `EveryJittered(d, jitter)` (intervals, counted from each
+start), and `HourlyAt(minute)`, `DailyAt(hour, tz)`, `WeeklyAt(weekday, hour, tz)` (times on
+the clock, so a restart can't push them back).
+
+**Missed runs.** By default a wall-clock job that was not online at its fire time, or whose
+run returned an error, waits for the next period. `spec.CatchUp(window)` changes that: while
+no more than `window` has passed since the fire time and the period has no successful run on
+record, the job runs as soon as the bot is connected, and a failed run is retried every 15
+minutes. A job that has never run counts as missed, so with `CatchUp` it runs at first
+connect if the last fire time is inside the window.
 
 ### 6.3 Guarded WhatsApp action methods
 

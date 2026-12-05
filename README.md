@@ -91,12 +91,16 @@ b.OnGroupMessage(func(ctx context.Context, msg bot.InboundMessage) error {
 ```
 
 Scheduled jobs are available via `OnSchedule` (join-request gatekeeper, audits,
-syncs) — `Every` / `EveryJittered` / `DailyAt`, jittered + staggered + connected-
-gated, with once-per-day idempotency across restarts:
+syncs) — `Every` / `EveryJittered` / `HourlyAt` / `DailyAt` / `WeeklyAt`, jittered +
+staggered + connected-gated. The wall-clock kinds (hourly, daily, weekly) fire once
+per period even across restarts, and with `CatchUp` they make up a run that was
+missed (bot offline) or failed:
 
 ```go
 b.OnSchedule("gatekeeper", schedule.EveryJittered(5*time.Minute, 2*time.Minute), sweepFn)
-b.OnSchedule("audit", schedule.DailyAt(9, "Asia/Jerusalem"), auditFn)
+b.OnSchedule("sync", schedule.HourlyAt(15), syncFn)                    // every hour at :15
+b.OnSchedule("digest", schedule.DailyAt(9, "Asia/Jerusalem"), digestFn)
+b.OnSchedule("audit", schedule.WeeklyAt(time.Sunday, 9, "Asia/Jerusalem").CatchUp(24*time.Hour), auditFn)
 ```
 
 Pairing never happens automatically. Register `OnPairingLost` to alert a human the

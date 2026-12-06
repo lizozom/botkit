@@ -344,8 +344,8 @@ type pendingRaw struct {
 }
 
 // parsePendingRequests reads the reply to a membership_approval_requests
-// query. It returns the requests and the sorted set of attribute names seen on
-// them (for diagnostics). A request with no usable "jid" is skipped: it cannot
+// query. It returns the requests and the sorted set of attribute and nested
+// element names seen on them (for diagnostics). A request with no usable "jid" is skipped: it cannot
 // be approved or matched, so it must not reach a caller as a person.
 func parsePendingRequests(resp *waBinary.Node) ([]pendingRaw, []string, error) {
 	if resp == nil {
@@ -361,6 +361,18 @@ func parsePendingRequests(resp *waBinary.Node) ([]pendingRaw, []string, error) {
 	for _, child := range children {
 		for name := range child.Attrs {
 			seen[name] = struct{}{}
+		}
+		// Anything nested inside a request is reported too, again by name
+		// only: "<tag>" for an element, "<tag>@attr" for its attributes, and
+		// "#content" when the request carries raw bytes.
+		for _, sub := range child.GetChildren() {
+			seen["<"+sub.Tag+">"] = struct{}{}
+			for name := range sub.Attrs {
+				seen["<"+sub.Tag+">@"+name] = struct{}{}
+			}
+		}
+		if _, ok := child.Content.([]byte); ok {
+			seen["#content"] = struct{}{}
 		}
 		jid, _ := child.Attrs["jid"].(types.JID)
 		if jid.User == "" {

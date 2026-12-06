@@ -229,3 +229,20 @@ func TestParsePendingRequests_EmptyListIsNoRequests(t *testing.T) {
 		t.Fatalf("want nothing, got %+v %v", got, attrs)
 	}
 }
+
+// The diagnostic names must show anything nested inside a request, so a field
+// WhatsApp adds there (a name, say) is noticed in the logs without logging values.
+func TestParsePendingRequests_NamesNestedElements(t *testing.T) {
+	withChild := approvalReq(waBinary.Attrs{"jid": lid("111")})
+	withChild.Content = []waBinary.Node{{Tag: "profile", Attrs: waBinary.Attrs{"notify": "someone"}}}
+	withBytes := approvalReq(waBinary.Attrs{"jid": lid("222")})
+	withBytes.Content = []byte("x")
+
+	_, names, err := parsePendingRequests(approvalReply(withChild, withBytes))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if want := "#content,<profile>,<profile>@notify,jid"; strings.Join(names, ",") != want {
+		t.Errorf("names: want %s, got %s", want, strings.Join(names, ","))
+	}
+}

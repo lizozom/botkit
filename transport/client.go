@@ -66,9 +66,16 @@ type PendingRequest struct {
 }
 
 // Member is a current group participant.
+//
+// Name is for display only — never an identity. It is the name the person set
+// for themselves in WhatsApp (or, failing that, the name the bot's number has
+// them saved under), read from the local contact store. WhatsApp does not send
+// names with a participant list, so Name is "" for anyone the bot has not yet
+// seen a message from; expect gaps, and anyone can set any name.
 type Member struct {
 	JID     types.JID
 	Phone   string
+	Name    string
 	IsAdmin bool
 }
 
@@ -443,7 +450,8 @@ func participantErrors(results []types.GroupParticipant) error {
 }
 
 // membersFrom resolves a participant list to Members (no network calls — phone
-// comes from the participant's PhoneNumber, or a local LID-store lookup).
+// comes from the participant's PhoneNumber, or a local LID-store lookup; name
+// from the local contact store).
 func (c *Client) membersFrom(ctx context.Context, parts []types.GroupParticipant) []Member {
 	out := make([]Member, 0, len(parts))
 	for _, p := range parts {
@@ -451,9 +459,64 @@ func (c *Client) membersFrom(ctx context.Context, parts []types.GroupParticipant
 		if phone == "" {
 			phone = c.ResolvePhone(ctx, p.JID)
 		}
-		out = append(out, Member{JID: p.JID, Phone: phone, IsAdmin: p.IsAdmin || p.IsSuperAdmin})
+		// WhatsApp files a contact under whichever identity it met the person
+		// by, so try every form we know for this participant.
+		ids := []types.JID{p.JID, p.LID, p.PhoneNumber}
+		if phone != "" {
+			ids = append(ids, types.NewJID(phone, types.DefaultUserServer))
+		}
+		out = append(out, Member{
+			JID:     p.JID,
+			Phone:   phone,
+			Name:    memberName(ctx, c.contact, ids...),
+			IsAdmin: p.IsAdmin || p.IsSuperAdmin,
+		})
 	}
 	return out
+}
+
+// contact reads one identity from the local contact store. A missing store or
+// a failed read is just "no name" — a name is never worth failing a member
+// list over.
+func (c *Client) contact(ctx context.Context, jid types.JID) types.ContactInfo {
+	if c.wm.Store == nil || c.wm.Store.Contacts == nil {
+		return types.ContactInfo{}
+	}
+	info, err := c.wm.Store.Contacts.GetContact(ctx, jid)
+	if err != nil {
+		slog.Debug("contact lookup failed", slog.String("error", err.Error()))
+		return types.ContactInfo{}
+	}
+	return info
+}
+
+// memberName returns the first display name found for any of a participant's
+// identities, or "" when the contact store knows none of them.
+func memberName(ctx context.Context, lookup func(context.Context, types.JID) types.ContactInfo, ids ...types.JID) string {
+	seen := make(map[types.JID]bool, len(ids))
+	for _, id := range ids {
+		id = id.ToNonAD()
+		if id.IsEmpty() || seen[id] {
+			continue
+		}
+		seen[id] = true
+		if name := displayName(lookup(ctx, id)); name != "" {
+			return name
+		}
+	}
+	return ""
+}
+
+// displayName picks the name to show for a contact: the one they set for
+// themselves first, then the bot number's address-book name, then a business
+// name.
+func displayName(info types.ContactInfo) string {
+	for _, n := range []string{info.PushName, info.FullName, info.BusinessName} {
+		if n = strings.TrimSpace(n); n != "" {
+			return n
+		}
+	}
+	return ""
 }
 
 // withRateRetry retries fn with exponential backoff on WhatsApp 429s.

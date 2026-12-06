@@ -188,7 +188,7 @@ Handlers call these; each WhatsApp write carries its hygiene inside:
 | `msg.Reply(ctx, text)` | reactive send; only send path in v1 (§7) |
 | `PendingJoinRequests(ctx, group)` | polls `GetGroupRequestParticipants` with 429 backoff; LID→phone resolved |
 | `ApproveJoin(ctx, group, req)` | `UpdateGroupRequestParticipants(...Approve)` with a 1–3s humanized pause |
-| `GroupMembers(ctx, group)` | live participant list |
+| `GroupMembers(ctx, group)` | live participant list; each member carries a display-only `Name` from the local contact store (empty until the bot has seen that person) |
 | `IsMember(ctx, group, identity)` | live membership check (used by `webauth`, §9) |
 | `ManagedGroups()` | the configured JID whitelist |
 | `AllGroups(ctx)` | every joined group (not just managed) — name, admin, member count, community linkage; for onboarding/diagnostics, not gating |
